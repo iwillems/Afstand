@@ -105,12 +105,15 @@ function route(a, b) {
   });
 }
 
-function addPoint(latlng) {
+function addPoint(latlng, straight) {
   var prev = points.length ? points[points.length - 1] : null;
   var p = { latlng: latlng, seg: null, marker: null };
   points.push(p);
+  if (prev && straight) {
+    p.seg = { path: [prev.latlng, p.latlng], dist: haversine(prev.latlng, p.latlng), straight: true };
+  }
   redraw();
-  if (!prev) return;
+  if (!prev || straight) return;
   route(prev.latlng, p.latlng).catch(function (err) {
     console.warn(err);
     toast('Geen voetpad gevonden of Routes API niet bereikbaar: rechte lijn gebruikt');
@@ -172,10 +175,20 @@ async function initMap() {
   map = new libs.Map(document.getElementById('map'), {
     center: { lat: 52.2, lng: 5.3 }, zoom: 8,
     clickableIcons: false, gestureHandling: 'greedy',
-    draggableCursor: 'crosshair', streetViewControl: false, fullscreenControl: false
+    draggableCursor: 'crosshair', streetViewControl: false, fullscreenControl: false,
+    disableDoubleClickZoom: true
   });
+  // Enkele klik = voetpad; dubbelklik = rechte lijn. Een enkele klik wacht kort
+  // zodat een dubbelklik niet eerst twee voetpadpunten toevoegt.
+  var clickTimer = null;
   map.addListener('click', function (e) {
-    addPoint({ lat: e.latLng.lat(), lng: e.latLng.lng() });
+    var ll = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () { addPoint(ll, false); }, 280);
+  });
+  map.addListener('dblclick', function (e) {
+    clearTimeout(clickTimer);
+    addPoint({ lat: e.latLng.lat(), lng: e.latLng.lng() }, true);
   });
   redraw();
 }
