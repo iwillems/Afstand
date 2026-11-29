@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afstand meten – voetgangersroute</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: #fff; border-bottom: 1px solid #ddd; }
+  #bar form { display: flex; gap: 6px; flex: 1 1 220px; min-width: 0; }
+  #bar input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #bbb; border-radius: 6px; font-size: 16px; }
+  button { padding: 8px 12px; border: 1px solid #bbb; border-radius: 6px; background: #f6f6f6; font-size: 15px; cursor: pointer; }
+  button:hover { background: #eaeaea; }
+  button:disabled { opacity: .4; cursor: default; }
+  #total { font-size: 18px; font-weight: 600; white-space: nowrap; }
+  #total small { font-weight: 400; color: #666; font-size: 13px; }
+  #map { flex: 1; min-height: 0; }
+  #msg { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 1000; background: rgba(30,30,30,.9); color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 14px; display: none; max-width: 90%; text-align: center; }
+  .leaflet-container { cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <form id="zoek">
+    <input id="q" type="search" placeholder="Zoek plaats of adres" autocomplete="off">
+    <button type="submit">Zoek</button>
+  </form>
+  <button id="undo" disabled>Ongedaan maken</button>
+  <button id="wis" disabled>Wissen</button>
+  <div id="total">0,00 km <small id="pts">0 punten</small></div>
+</div>
+<div id="map"></div>
+<div id="msg"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  var map = L.map('map').setView([52.2, 5.3], 8);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  }).addTo(map);
+
+  var points = [];          // { id, latlng, seg: null | { coords, dist, straight } }
+  var nextId = 1;
+  var layer = L.layerGroup().addTo(map);
+
+  var elTotal = document.getElementById('total');
+  var elPts = document.getElementById('pts');
+  var btnUndo = document.getElementById('undo');
+  var btnWis = document.getElementById('wis');
+  var elMsg = document.getElementById('msg');
+  var msgTimer;
+
+  function toast(t) {
+    elMsg.textContent = t;
+    elMsg.style.display = 'block';
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(function () { elMsg.style.display = 'none'; }, 4000);
+  }
+
+  function fmt(m) {
+    return (m / 1000).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' km';
+  }
+
+  function redraw() {
+    layer.clearLayers();
+    var total = 0;
+    points.forEach(function (p, i) {
+      if (p.seg) {
+        total += p.seg.dist;
+        L.polyline(p.seg.coords, {
+          color: '#d6249f', weight: 5, opacity: .85,
+          dashArray: p.seg.straight ? '8 8' : null
+        }).addTo(layer);
+      }
+      L.circleMarker(p.latlng, {
+        radius: i === 0 ? 8 : 6,
+        color: '#fff', weight: 2,
+        fillColor: i === 0 ? '#1a9850' : '#d6249f', fillOpacity: 1
+      }).addTo(layer);
+    });
+    elTotal.firstChild.nodeValue = fmt(total) + ' ';
+    elPts.textContent = points.length + (points.length === 1 ? ' punt' : ' punten');
+    btnUndo.disabled = btnWis.disabled = points.length === 0;
+  }
+
+  function haversine(a, b) {
+    var R = 6371000, r = Math.PI / 180;
+    var dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+
+  function route(a, b) {
+    var url = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/' +
+      a.lng + ',' + a.lat + ';' + b.lng + ',' + b.lat +
+      '?overview=full&geometries=geojson';
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (d) {
+      if (!d.routes || !d.routes.length) throw new Error('geen route');
+      var rt = d.routes[0];
+      return {
+        coords: rt.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }),
+        dist: rt.distance,
+        straight: false
+      };
+    });
+  }
+
+  map.on('click', function (e) {
+    var prev = points.length ? points[points.length - 1] : null;
+    var p = { id: nextId++, latlng: e.latlng, seg: null };
+    points.push(p);
+    redraw();
+    if (!prev) return;
+    route(prev.latlng, p.latlng).then(function (seg) {
+      return seg;
+    }, function () {
+      toast('Geen voetpad gevonden of dienst niet bereikbaar: rechte lijn gebruikt');
+      return { coords: [prev.latlng, p.latlng], dist: haversine(prev.latlng, p.latlng), straight: true };
+    }).then(function (seg) {
+      if (points.indexOf(p) !== -1) { p.seg = seg; redraw(); }
+    });
+  });
+
+  function undo() {
+    if (!points.length) return;
+    points.pop();
+    redraw();
+  }
+  function wis() {
+    points = [];
+    redraw();
+  }
+  btnUndo.addEventListener('click', undo);
+  btnWis.addEventListener('click', wis);
+  document.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && document.activeElement.tagName !== 'INPUT') {
+      e.preventDefault();
+      undo();
+    }
+  });
+
+  document.getElementById('zoek').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var q = document.getElementById('q').value.trim();
+    if (!q) return;
+    fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res.length) { toast('Niets gevonden'); return; }
+        var r = res[0];
+        if (r.boundingbox) {
+          map.fitBounds([[+r.boundingbox[0], +r.boundingbox[2]], [+r.boundingbox[1], +r.boundingbox[3]]]);
+        } else {
+          map.setView([+r.lat, +r.lon], 15);
+        }
+      })
+      .catch(function () { toast('Zoeken lukt nu niet'); });
+  });
+
+  redraw();
+})();
+</script>
+</body>
+</html>
