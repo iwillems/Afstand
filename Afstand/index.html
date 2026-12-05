@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afstand meten – voetgangersroute</title>
+<style>
+  html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; background: #fff; border-bottom: 1px solid #ddd; }
+  #bar form { display: flex; gap: 6px; flex: 1 1 220px; min-width: 0; }
+  #bar input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #bbb; border-radius: 6px; font-size: 16px; }
+  button { padding: 8px 12px; border: 1px solid #bbb; border-radius: 6px; background: #f6f6f6; font-size: 15px; cursor: pointer; }
+  button:hover { background: #eaeaea; }
+  button:disabled { opacity: .4; cursor: default; }
+  #total { font-size: 18px; font-weight: 600; white-space: nowrap; }
+  #total small { font-weight: 400; color: #666; font-size: 13px; }
+  #map { flex: 1; min-height: 0; }
+  #msg { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 1000; background: rgba(30,30,30,.9); color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 14px; display: none; max-width: 90%; text-align: center; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <form id="zoek">
+    <input id="q" type="search" placeholder="Zoek plaats of adres" autocomplete="off">
+    <button type="submit">Zoek</button>
+  </form>
+  <button id="undo" disabled>Ongedaan maken</button>
+  <button id="wis" disabled>Wissen</button>
+  <div id="total">0,00 km <small id="pts">0 punten</small></div>
+</div>
+<div id="map"></div>
+<div id="msg"></div>
+
+<script>
+var map, RouteClass;
+var points = [];   // { latlng: {lat,lng}, seg: null | { path, dist, straight }, marker }
+var lines = [];
+var msgTimer;
+
+var elTotal = document.getElementById('total');
+var elPts = document.getElementById('pts');
+var btnUndo = document.getElementById('undo');
+var btnWis = document.getElementById('wis');
+var elMsg = document.getElementById('msg');
+
+function toast(t) {
+  elMsg.textContent = t;
+  elMsg.style.display = 'block';
+  clearTimeout(msgTimer);
+  msgTimer = setTimeout(function () { elMsg.style.display = 'none'; }, 5000);
+}
+
+function fmt(m) {
+  return (m / 1000).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' km';
+}
+
+function haversine(a, b) {
+  var R = 6371000, r = Math.PI / 180;
+  var dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+function redraw() {
+  lines.forEach(function (l) { l.setMap(null); });
+  lines = [];
+  var total = 0;
+  points.forEach(function (p, i) {
+    if (p.seg) {
+      total += p.seg.dist;
+      lines.push(new google.maps.Polyline({
+        map: map, path: p.seg.path, strokeColor: '#d6249f', strokeOpacity: p.seg.straight ? 0.6 : 0.9, strokeWeight: 5
+      }));
+    }
+    if (!p.marker) {
+      p.marker = new google.maps.Marker({
+        map: map, position: p.latlng, clickable: false,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE, scale: i === 0 ? 8 : 6,
+          fillColor: i === 0 ? '#1a9850' : '#d6249f', fillOpacity: 1,
+          strokeColor: '#fff', strokeWeight: 2
+        }
+      });
+    }
+  });
+  elTotal.firstChild.nodeValue = fmt(total) + ' ';
+  elPts.textContent = points.length + (points.length === 1 ? ' punt' : ' punten');
+  btnUndo.disabled = btnWis.disabled = points.length === 0;
+}
+
+function route(a, b) {
+  return RouteClass.computeRoutes({
+    origin: a, destination: b, travelMode: 'WALKING',
+    fields: ['path', 'distanceMeters']
+  }).then(function (res) {
+    if (!res.routes || !res.routes.length) throw new Error('geen route');
+    var rt = res.routes[0];
+    return {
+      path: rt.path.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
+      dist: rt.distanceMeters,
+      straight: false
+    };
+  });
+}
+
+function addPoint(latlng, straight) {
+  var prev = points.length ? points[points.length - 1] : null;
+  var p = { latlng: latlng, seg: null, marker: null };
+  points.push(p);
+  if (prev && straight) {
+    p.seg = { path: [prev.latlng, p.latlng], dist: haversine(prev.latlng, p.latlng), straight: true };
+  }
+  redraw();
+  if (!prev || straight) return;
+  route(prev.latlng, p.latlng).catch(function (err) {
+    console.warn(err);
+    toast('Geen voetpad gevonden of Routes API niet bereikbaar: rechte lijn gebruikt');
+    return { path: [prev.latlng, p.latlng], dist: haversine(prev.latlng, p.latlng), straight: true };
+  }).then(function (seg) {
+    if (points.indexOf(p) !== -1) { p.seg = seg; redraw(); }
+  });
+}
+
+function undo() {
+  if (!points.length) return;
+  var p = points.pop();
+  if (p.marker) p.marker.setMap(null);
+  redraw();
+}
+
+function wis() {
+  points.forEach(function (p) { if (p.marker) p.marker.setMap(null); });
+  points = [];
+  redraw();
+}
+
+btnUndo.addEventListener('click', undo);
+btnWis.addEventListener('click', wis);
+document.addEventListener('keydown', function (e) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && document.activeElement.tagName !== 'INPUT') {
+    e.preventDefault();
+    undo();
+  }
+});
+
+document.getElementById('zoek').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var q = document.getElementById('q').value.trim();
+  if (!q) return;
+  fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q))
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (!res.length) { toast('Niets gevonden'); return; }
+      var r = res[0];
+      if (r.boundingbox) {
+        map.fitBounds({ south: +r.boundingbox[0], north: +r.boundingbox[1], west: +r.boundingbox[2], east: +r.boundingbox[3] });
+      } else {
+        map.setCenter({ lat: +r.lat, lng: +r.lon });
+        map.setZoom(15);
+      }
+    })
+    .catch(function () { toast('Zoeken lukt nu niet'); });
+});
+
+window.gm_authFailure = function () {
+  toast('Google Maps weigert de sleutel: controleer de beperkingen en facturatie in Google Cloud');
+};
+
+async function initMap() {
+  var libs = await google.maps.importLibrary('maps');
+  var routes = await google.maps.importLibrary('routes');
+  RouteClass = routes.Route;
+  map = new libs.Map(document.getElementById('map'), {
+    center: { lat: 52.2, lng: 5.3 }, zoom: 8,
+    clickableIcons: false, gestureHandling: 'greedy',
+    draggableCursor: 'crosshair', streetViewControl: false, fullscreenControl: false,
+    disableDoubleClickZoom: true
+  });
+  // Enkele klik = voetpad; dubbelklik = rechte lijn. Een enkele klik wacht kort
+  // zodat een dubbelklik niet eerst twee voetpadpunten toevoegt.
+  var clickTimer = null;
+  map.addListener('click', function (e) {
+    var ll = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(function () { addPoint(ll, false); }, 280);
+  });
+  map.addListener('dblclick', function (e) {
+    clearTimeout(clickTimer);
+    addPoint({ lat: e.latLng.lat(), lng: e.latLng.lng() }, true);
+  });
+  redraw();
+}
+</script>
+<script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyD3jfZyBtTBzWCXImDetZA8dtFscRKtFAE&v=weekly&language=nl&region=NL&loading=async&callback=initMap"></script>
+</body>
+</html>
